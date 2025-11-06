@@ -1,6 +1,7 @@
 package com.example.as_sensor_map_project;
 
 import android.Manifest;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.hardware.Sensor;
@@ -59,6 +60,7 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
     private int treasuresFound = 0;
     private Polyline pathToTreasure; // Línea que muestra el camino al tesoro
     private Treasure targetTreasure; // Tesoro objetivo actual
+    private Treasure pendingTreasureToValidate; // Tesoro que está siendo validado por QR
 
     // ===== VARIABLES DE UI =====
     private TextView tvScore;
@@ -67,6 +69,8 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
 
     // ===== CONSTANTES =====
     private static final int LOCATION_PERMISSION_CODE = 100;
+    private static final int CAMERA_PERMISSION_CODE = 200;
+    private static final int BARCODE_SCANNER_REQUEST_CODE = 300;
     private static final float TREASURE_DETECTION_RADIUS = 50; // metros
 
     @Override
@@ -173,6 +177,16 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
                 startLocationUpdates();
             } else {
                 Toast.makeText(this, "Permiso de ubicación denegado", Toast.LENGTH_SHORT).show();
+            }
+        } else if (requestCode == CAMERA_PERMISSION_CODE) {
+            if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                // Si se otorgó el permiso de cámara, abrir escáner
+                if (pendingTreasureToValidate != null) {
+                    openBarcodeScanner();
+                }
+            } else {
+                Toast.makeText(this, "Permiso de cámara denegado. No se puede escanear QR.", Toast.LENGTH_SHORT).show();
+                pendingTreasureToValidate = null;
             }
         }
     }
@@ -478,12 +492,15 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
     }
 
     /**
-     * Verificar si hay tesoros cerca y marcarlos como encontrados
+     * Verificar si hay tesoros cerca y abrir cámara para validar con QR
      */
     private void checkNearbyTreasures() {
-        boolean foundAny = false;
         int treasuresInRange = 0;
+        Treasure closestTreasure = null;
+        int closestTreasureIndex = -1;
+        float closestDistance = Float.MAX_VALUE;
 
+        // Buscar el tesoro más cercano dentro del rango
         for (int i = 0; i < treasures.size(); i++) {
             Treasure treasure = treasures.get(i);
 
@@ -493,77 +510,144 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
             // Calcular distancia
             float distance = treasure.distanceTo(currentLocation);
 
-            // Contar tesoros dentro del rango
-            if (distance <= TREASURE_DETECTION_RADIUS) {
-                treasuresInRange++;
-            }
-
             // Si está dentro del radio de detección
             if (distance <= TREASURE_DETECTION_RADIUS) {
-                treasure.setFound(true);
-                treasuresFound++;
-                foundAny = true;
-
-                // Cambiar color del marcador a verde
-                Marker marker = treasureMarkers.get(i);
-                marker.setIcon(BitmapDescriptorFactory.defaultMarker(BitmapDescriptorFactory.HUE_GREEN));
-                marker.setTitle("✅ ¡Encontrado!");
-                marker.setSnippet("Distancia: " + String.format("%.1f", distance) + " metros");
-                marker.showInfoWindow();
-
-                // Si era el tesoro objetivo, quitar la línea y buscar el siguiente
-                if (treasure.equals(targetTreasure)) {
-                    if (pathToTreasure != null) {
-                        pathToTreasure.remove();
-                        pathToTreasure = null;
-                    }
-                    targetTreasure = null;
-
-                    // Buscar el siguiente tesoro no encontrado
-                    for (Treasure nextTreasure : treasures) {
-                        if (!nextTreasure.isFound()) {
-                            setTargetTreasure(nextTreasure);
-                            Toast.makeText(this, "🎯 Siguiente objetivo establecido!", Toast.LENGTH_SHORT).show();
-                            break;
-                        }
-                    }
+                treasuresInRange++;
+                if (distance < closestDistance) {
+                    closestDistance = distance;
+                    closestTreasure = treasure;
+                    closestTreasureIndex = i;
                 }
-
-                // Actualizar puntuación
-                updateScore();
-
-                // Vibración de éxito (patrón especial)
-                vibrator.vibrate(new long[]{0, 100, 100, 100}, -1);
             }
         }
 
-        if (foundAny) {
-            Toast.makeText(this, "🎉 ¡" + treasuresInRange + " tesoro(s) encontrado(s)!", Toast.LENGTH_SHORT).show();
-
-            // Si encontramos todos
-            if (treasuresFound == treasures.size()) {
-                tvInstruction.setText("🏆 ¡FELICIDADES! Encontraste todos los tesoros");
-            }
+        // Si hay un tesoro en rango, abrir cámara para escanear QR
+        if (closestTreasure != null && closestTreasureIndex >= 0) {
+            pendingTreasureToValidate = closestTreasure;
+            openBarcodeScanner();
         } else {
-            // Dar pista de distancia al tesoro más cercano
-            float closestDistance = Float.MAX_VALUE;
+            // No hay tesoros cerca, dar pista de distancia
+            float minDistance = Float.MAX_VALUE;
             for (Treasure treasure : treasures) {
                 if (!treasure.isFound()) {
                     float dist = treasure.distanceTo(currentLocation);
-                    if (dist < closestDistance) {
-                        closestDistance = dist;
+                    if (dist < minDistance) {
+                        minDistance = dist;
                     }
                 }
             }
 
-            if (closestDistance != Float.MAX_VALUE) {
-                String hint = closestDistance < 100
-                        ? "🔥 ¡Caliente! " + String.format("%.0f", closestDistance) + "m"
-                        : "❄️ Frío... " + String.format("%.0f", closestDistance) + "m";
+            if (minDistance != Float.MAX_VALUE) {
+                String hint = minDistance < 100
+                        ? "🔥 ¡Caliente! " + String.format("%.0f", minDistance) + "m"
+                        : "❄️ Frío... " + String.format("%.0f", minDistance) + "m";
                 Toast.makeText(this, hint, Toast.LENGTH_SHORT).show();
             } else {
                 Toast.makeText(this, "No hay tesoros cerca 😢", Toast.LENGTH_SHORT).show();
             }
+        }
+    }
+
+    /**
+     * Abrir la actividad de escaneo de códigos QR
+     */
+    private void openBarcodeScanner() {
+        // Verificar permiso de cámara
+        if (ActivityCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
+                != PackageManager.PERMISSION_GRANTED) {
+            ActivityCompat.requestPermissions(this,
+                    new String[]{Manifest.permission.CAMERA},
+                    CAMERA_PERMISSION_CODE);
+            return;
+        }
+
+        // Abrir actividad de escaneo
+        Intent intent = new Intent(this, BarcodeScannerActivity.class);
+        startActivityForResult(intent, BARCODE_SCANNER_REQUEST_CODE);
+    }
+
+    /**
+     * Procesar el resultado del escaneo de QR
+     */
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+
+        if (requestCode == BARCODE_SCANNER_REQUEST_CODE && resultCode == RESULT_OK) {
+            if (data != null && data.hasExtra("isValid")) {
+                boolean isValid = data.getBooleanExtra("isValid", false);
+
+                if (isValid && pendingTreasureToValidate != null) {
+                    // ✅ Código válido - Marcar tesoro como encontrado
+                    markTreasureAsFound(pendingTreasureToValidate);
+                    pendingTreasureToValidate = null;
+                } else {
+                    // ❌ Código inválido
+                    Toast.makeText(this, "❌ Clave incorrecta. Intenta de nuevo.", Toast.LENGTH_SHORT).show();
+                    pendingTreasureToValidate = null;
+                }
+            }
+        }
+    }
+
+    /**
+     * Marcar un tesoro como encontrado (lógica extraída para reutilización)
+     */
+    private void markTreasureAsFound(Treasure treasure) {
+        // Buscar el índice del tesoro por ID
+        int treasureIndex = -1;
+        for (int i = 0; i < treasures.size(); i++) {
+            if (treasures.get(i).getId().equals(treasure.getId())) {
+                treasureIndex = i;
+                break;
+            }
+        }
+
+        if (treasureIndex < 0) return;
+
+        // Marcar como encontrado
+        treasure.setFound(true);
+        treasuresFound++;
+
+        // Calcular distancia para mostrar en el marcador
+        float distance = treasure.distanceTo(currentLocation);
+
+        // Cambiar color del marcador a verde
+        Marker marker = treasureMarkers.get(treasureIndex);
+        marker.setIcon(BitmapDescriptorFactory.defaultMarker(BitmapDescriptorFactory.HUE_GREEN));
+        marker.setTitle("✅ ¡Encontrado!");
+        marker.setSnippet("Distancia: " + String.format("%.1f", distance) + " metros");
+        marker.showInfoWindow();
+
+        // Si era el tesoro objetivo, quitar la línea y buscar el siguiente
+        if (targetTreasure != null && treasure.getId().equals(targetTreasure.getId())) {
+            if (pathToTreasure != null) {
+                pathToTreasure.remove();
+                pathToTreasure = null;
+            }
+            targetTreasure = null;
+
+            // Buscar el siguiente tesoro no encontrado
+            for (Treasure nextTreasure : treasures) {
+                if (!nextTreasure.isFound()) {
+                    setTargetTreasure(nextTreasure);
+                    Toast.makeText(this, "🎯 Siguiente objetivo establecido!", Toast.LENGTH_SHORT).show();
+                    break;
+                }
+            }
+        }
+
+        // Actualizar puntuación
+        updateScore();
+
+        // Vibración de éxito (patrón especial)
+        vibrator.vibrate(new long[]{0, 100, 100, 100}, -1);
+
+        Toast.makeText(this, "🎉 ¡Tesoro encontrado!", Toast.LENGTH_SHORT).show();
+
+        // Si encontramos todos
+        if (treasuresFound == treasures.size()) {
+            tvInstruction.setText("🏆 ¡FELICIDADES! Encontraste todos los tesoros");
         }
     }
 
